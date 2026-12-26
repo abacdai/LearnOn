@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">AnchorStudy</string>
+    <string name="widget_description">Thẻ lý thuyết mỏ neo nguyên văn bám sát ảnh/tài liệu đã nạp</string>
+    <string name="notif_channel_name">Thẻ nhắc màn hình khóa</string>
+    <string name="notif_channel_desc">Hiển thị câu hỏi mỏ neo ngắn gọn từ bộ thẻ AnchorStudy của bạn</string>
+    <string name="pill_channel_name">Nhắc ôn sau khi mở khóa</string>
+    <string name="pill_channel_desc">Thông báo một câu hỏi ngắn từ tài liệu gốc sau khi mở khóa</string>
+</resources>

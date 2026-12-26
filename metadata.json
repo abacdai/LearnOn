@@ -1,0 +1,6 @@
+{
+  "name": "AnchorStudy",
+  "description": "Ứng dụng ôn thi đa môn (ưu tiên Toán V-SAT THPT) theo triết lý Retrieval + Derivation: tách thẻ nguyên văn từ ảnh/PDF/DOCX/TXT, kiểm tra lỗi toán không ghi đè, 3-Cầu, 3 rổ lặp lại ngắt quãng, màn hình duyệt thẻ trước khi lưu, thẻ màn hình khóa và Floating Pill.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
