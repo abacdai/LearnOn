@@ -17,7 +17,11 @@ import com.example.data.model.QuestionType
 import com.example.data.model.ReviewBatch
 import com.example.data.model.SourceType
 import com.example.data.model.StudySubjects
+import com.example.AppCheckInitState
+import com.example.MSG_FIREBASE_NOT_CONFIGURED
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseException
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -179,11 +183,49 @@ class OcrVisionExtractor {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
+    private fun ensureFirebaseReadyOrThrow() {
+        val hasApp = runCatching { FirebaseApp.getInstance() }.isSuccess
+        if (!hasApp) {
+            val detail = AppCheckInitState.lastErrorMessage ?: MSG_FIREBASE_NOT_CONFIGURED
+            throw IllegalStateException(detail)
+        }
+    }
+
+    internal fun mapOcrExceptionToUserMessage(e: Exception): String {
+        val raw = e.message.orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            "default firebaseapp is not initialized" in lower ||
+                "chưa cấu hình firebase ai logic" in lower ||
+                "google-services.json" in lower ||
+                "failed to get firebaseapp" in lower ||
+                "firebaseoptions" in lower -> {
+                MSG_FIREBASE_NOT_CONFIGURED
+            }
+            "app check" in lower ||
+                "attestation" in lower ||
+                Regex("\\b403\\b").containsMatchIn(lower) -> {
+                "Xác thực Firebase App Check thất bại (HTTP 403). Trên thiết bị thật bản debug, hãy lấy debug token trong Logcat (DebugAppCheckProvider) để đăng ký trên Firebase Console, hoặc chạy bản release đã cấu hình recaptcha_site_key."
+            }
+            "api key not valid" in lower || "api_key_invalid" in lower -> {
+                "Cấu hình Firebase API key không hợp lệ trong app/google-services.json — vui lòng tải lại file từ Firebase Console."
+            }
+            "unable to resolve host" in lower || "network" in lower || "connectexception" in lower -> {
+                "Không có kết nối mạng để gọi Firebase AI Logic. Vui lòng kiểm tra Internet rồi thử lại."
+            }
+            e is QuotaExceededException || "quota" in lower || Regex("\\b429\\b").containsMatchIn(lower) -> {
+                "Đã vượt giới hạn gọi Gemini API (HTTP 429). Vui lòng đợi một lát rồi thử lại."
+            }
+            else -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Không thể nhận diện ảnh lúc này."
+        }
+    }
+
     suspend fun extractAtomicCardsFromBitmap(
         bitmap: Bitmap,
         savedImagePath: String,
         sourceFileName: String
     ): Result<ReviewBatch> = try {
+        ensureFirebaseReadyOrThrow()
         val scaled = scaleDownBitmap(bitmap, maxDim = 1440)
         val promptContent = content {
             image(scaled)
@@ -327,9 +369,15 @@ class OcrVisionExtractor {
         Result.failure(Exception("Quá thời gian tách thẻ từ ảnh. Vui lòng thử lại hoặc chụp gọn vùng hơn."))
     } catch (e: CancellationException) {
         throw e
+    } catch (e: IllegalStateException) {
+        Log.e(TAG, "Firebase/OCR state error: ${e.message}", e)
+        Result.failure(Exception(mapOcrExceptionToUserMessage(e)))
+    } catch (e: FirebaseException) {
+        Log.e(TAG, "Firebase SDK error during OCR: ${e.message}", e)
+        Result.failure(Exception(mapOcrExceptionToUserMessage(e)))
     } catch (e: Exception) {
         Log.e(TAG, "OCR extraction failed", e)
-        Result.failure(Exception(e.localizedMessage ?: "Không thể nhận diện ảnh lúc này."))
+        Result.failure(Exception(mapOcrExceptionToUserMessage(e)))
     }
 
     suspend fun saveCropImageToInternal(

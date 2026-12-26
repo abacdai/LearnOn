@@ -163,10 +163,15 @@ class AnchorMathViewModel(
 
     fun importDocumentToReview(uri: Uri, displayName: String) {
         viewModelScope.launch {
+            _statusBanner.value = if (displayName.lowercase().endsWith(".pdf")) {
+                "Đang đọc PDF '$displayName' (tự chuyển OCR nếu là PDF scan)..."
+            } else {
+                "Đang đọc tài liệu '$displayName'..."
+            }
             val res = repository.extractDocumentToReviewBatch(uri, displayName)
             res.onSuccess { batch ->
                 _pendingReviewBatch.value = batch
-                batch.warningMessage?.let { _statusBanner.value = it }
+                _statusBanner.value = batch.warningMessage
             }.onFailure { err ->
                 _statusBanner.value = "Lỗi đọc tài liệu: ${err.localizedMessage ?: "Định dạng không hỗ trợ"}"
             }

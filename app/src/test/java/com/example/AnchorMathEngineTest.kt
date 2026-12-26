@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.ai.OcrVisionExtractor
 import com.example.data.audit.MathAuditChecker
 import com.example.data.model.Bucket
 import com.example.data.model.GroundingStatus
@@ -13,10 +16,16 @@ import com.example.data.srs.ReviewGrade
 import com.example.data.srs.SpacedRepetitionEngine
 import com.example.ui.components.formatMathDisplay
 import com.example.ui.components.normalizeMathInput
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +35,11 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AnchorMathEngineTest {
+
+    @Before
+    fun setUp() {
+        DocumentExtractor.initPdfBox(ApplicationProvider.getApplicationContext<Context>())
+    }
 
     @Test
     fun parseDemoJson_groundsAllFiveCardsWithoutMcq() {
@@ -228,5 +242,69 @@ class AnchorMathEngineTest {
 
         val extracted = DocumentExtractor.parseWordDocumentXml(xml)
         assertEquals("Công thức diện tích\nS = a * b", extracted)
+    }
+
+    @Test
+    fun documentExtractor_extractsCompressedFlateDecodePdfText() {
+        val pdfBytes = ByteArrayOutputStream().use { out ->
+            PDDocument().use { doc ->
+                val page = PDPage()
+                doc.addPage(page)
+                // Default compress = true writes a FlateDecode content stream (matches real PDFs)
+                PDPageContentStream(doc, page, PDPageContentStream.AppendMode.OVERWRITE, true).use { cs ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 12f)
+                    cs.newLineAtOffset(50f, 700f)
+                    cs.showText("Derivative Rule")
+                    cs.newLineAtOffset(0f, -20f)
+                    cs.showText("f(x) = x^2 => f'(x) = 2x")
+                    cs.endText()
+                }
+                doc.save(out)
+            }
+            out.toByteArray()
+        }
+
+        val batch = DocumentExtractor.extractPdfToReviewBatch(pdfBytes, "flate_sample.pdf")
+        assertFalse(batch.needsOcrFallback)
+        assertTrue(batch.drafts.isNotEmpty())
+        assertTrue(batch.rawContent.contains("Derivative Rule"))
+        assertTrue(batch.rawContent.contains("f'(x) = 2x"))
+    }
+
+    @Test
+    fun documentExtractor_blankPdf_setsNeedsOcrFallbackTrue() {
+        val blankPdfBytes = ByteArrayOutputStream().use { out ->
+            PDDocument().use { doc ->
+                doc.addPage(PDPage())
+                doc.save(out)
+            }
+            out.toByteArray()
+        }
+
+        val batch = DocumentExtractor.extractPdfToReviewBatch(blankPdfBytes, "scanned.pdf")
+        assertTrue(batch.needsOcrFallback)
+    }
+
+    @Test
+    fun ocrVisionExtractor_mapsFirebaseAndAppCheckErrorsClearly() {
+        val extractor = OcrVisionExtractor()
+
+        val uninitMsg = extractor.mapOcrExceptionToUserMessage(
+            IllegalStateException("Default FirebaseApp is not initialized in this process")
+        )
+        assertTrue(uninitMsg.contains("Chưa cấu hình Firebase AI Logic"))
+        assertTrue(uninitMsg.contains("google-services.json"))
+
+        val appCheckMsg = extractor.mapOcrExceptionToUserMessage(
+            Exception("HTTP 403 App Check token rejected")
+        )
+        assertTrue(appCheckMsg.contains("App Check"))
+        assertTrue(appCheckMsg.contains("403"))
+
+        val networkMsg = extractor.mapOcrExceptionToUserMessage(
+            Exception("Unable to resolve host firebaseai.googleapis.com")
+        )
+        assertTrue(networkMsg.contains("kết nối mạng"))
     }
 }

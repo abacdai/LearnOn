@@ -49,12 +49,28 @@ class StudyRepository(
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: return@withContext Result.failure(IllegalArgumentException("Không đọc được file đã chọn."))
                 val lower = displayName.lowercase()
-                val batch = when {
-                    lower.endsWith(".docx") -> DocumentExtractor.extractDocxToReviewBatch(bytes, displayName)
-                    lower.endsWith(".pdf") -> DocumentExtractor.extractPdfToReviewBatch(bytes, displayName)
-                    else -> DocumentExtractor.splitVerbatimTextToBatch(String(bytes, Charsets.UTF_8), displayName)
+                when {
+                    lower.endsWith(".docx") -> {
+                        Result.success(DocumentExtractor.extractDocxToReviewBatch(bytes, displayName))
+                    }
+                    lower.endsWith(".pdf") -> {
+                        DocumentExtractor.initPdfBox(context)
+                        val textBatch = DocumentExtractor.extractPdfToReviewBatch(bytes, displayName)
+                        if (textBatch.needsOcrFallback) {
+                            DocumentExtractor.extractScannedPdfWithOcr(
+                                context = context,
+                                bytes = bytes,
+                                fileName = displayName,
+                                ocrExtractor = ocrExtractor
+                            )
+                        } else {
+                            Result.success(textBatch)
+                        }
+                    }
+                    else -> {
+                        Result.success(DocumentExtractor.splitVerbatimTextToBatch(String(bytes, Charsets.UTF_8), displayName))
+                    }
                 }
-                Result.success(batch)
             } catch (e: Exception) {
                 Result.failure(e)
             }

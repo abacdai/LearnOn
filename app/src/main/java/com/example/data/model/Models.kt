@@ -324,7 +324,8 @@ data class ReviewBatch(
     val sourceFileName: String,
     val rawContent: String,
     val drafts: List<PendingCardDraft>,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val needsOcrFallback: Boolean = false
 )
 
 fun encodeStringList(items: List<String>): String = JSONArray(items).toString()

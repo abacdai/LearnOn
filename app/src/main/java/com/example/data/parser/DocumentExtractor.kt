@@ -1,6 +1,14 @@
 package com.example.data.parser
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.util.Xml
+import com.example.data.ai.OcrVisionExtractor
 import com.example.data.audit.MathAuditChecker
 import com.example.data.model.CardKind
 import com.example.data.model.GroundingStatus
@@ -11,16 +19,44 @@ import com.example.data.model.QuestionType
 import com.example.data.model.ReviewBatch
 import com.example.data.model.SourceType
 import com.example.data.model.StudySubjects
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
+private const val TAG = "DocumentExtractor"
+private const val MIN_READABLE_PDF_CHARS = 12
+private const val MAX_OCR_PDF_PAGES = 10
+private const val PDF_RENDER_TARGET_WIDTH = 1440
+
 private val SECTION_SPLIT_REGEX = Regex("(?m)^(?:---|===|#{1,3}\\s|\\d+\\.\\s+(?=[A-ZÀ-Ỹ])|Bài\\s+\\d+[:.)]|Câu\\s+\\d+[:.)]|Định nghĩa\\b|Định lý\\b|Công thức\\b)")
-private val PDF_TEXT_REGEX = Regex("\\(([^()]{3,240})\\)\\s*Tj")
 private val EXERCISE_MARKER_REGEX = Regex("^(?:bài\\s+\\d+|câu\\s+\\d+|tính\\b|tìm\\b|giải\\b|chứng minh\\b)", RegexOption.IGNORE_CASE)
 
 object DocumentExtractor {
+
+    @Volatile
+    private var pdfBoxInitialized: Boolean = false
+
+    fun initPdfBox(context: Context) {
+        if (pdfBoxInitialized) return
+        synchronized(this) {
+            if (!pdfBoxInitialized) {
+                runCatching {
+                    PDFBoxResourceLoader.init(context.applicationContext)
+                    pdfBoxInitialized = true
+                }.onFailure { e ->
+                    Log.w(TAG, "PDFBoxResourceLoader.init failed", e)
+                }
+            }
+        }
+    }
 
     fun extractDocxToReviewBatch(bytes: ByteArray, fileName: String): ReviewBatch {
         val extractedText = runCatching { readDocxParagraphs(bytes) }.getOrDefault("")
@@ -34,20 +70,150 @@ object DocumentExtractor {
     }
 
     fun extractPdfToReviewBatch(bytes: ByteArray, fileName: String): ReviewBatch {
-        val raw = String(bytes, Charsets.ISO_8859_1)
-        val lines = PDF_TEXT_REGEX
-            .findAll(raw)
-            .map { it.groupValues[1].replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").trim() }
-            .filter { line -> line.count { it.isLetterOrDigit() } >= 2 }
-            .toList()
+        val extractedText = runCatching {
+            PDDocument.load(ByteArrayInputStream(bytes)).use { doc ->
+                if (doc.isEncrypted) {
+                    return makeUnreadableBatch(
+                        fileName = fileName,
+                        notice = "File PDF đang đặt mật khẩu bảo vệ. Vui lòng gỡ mật khẩu trước khi nhập.",
+                        needsOcrFallback = false
+                    )
+                }
+                PDFTextStripper().apply {
+                    sortByPosition = true
+                }.getText(doc).orEmpty().trim()
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "PdfBox text extraction failed for '$fileName'; will try OCR fallback if available", e)
+        }.getOrDefault("")
 
-        return if (lines.size >= 2) {
-            splitVerbatimTextToBatch(lines.joinToString("\n"), fileName, SourceType.FILE_IMPORT)
+        val readableChars = extractedText.count { it.isLetterOrDigit() }
+        return if (readableChars >= MIN_READABLE_PDF_CHARS) {
+            splitVerbatimTextToBatch(extractedText, fileName, SourceType.FILE_IMPORT)
         } else {
             makeUnreadableBatch(
                 fileName = fileName,
-                notice = "PDF dạng ảnh scan hoặc nén FlateDecode không đọc chữ trực tiếp được. Hãy chụp từng trang bằng tab Quét OCR (CameraX) để tách thẻ nguyên văn."
+                notice = "PDF không có lớp văn bản (dạng ảnh scan) — đang chuyển sang OCR từng trang bằng Gemini Vision.",
+                needsOcrFallback = true
             )
+        }
+    }
+
+    suspend fun extractScannedPdfWithOcr(
+        context: Context,
+        bytes: ByteArray,
+        fileName: String,
+        ocrExtractor: OcrVisionExtractor
+    ): Result<ReviewBatch> = withContext(Dispatchers.IO) {
+        val tempFile = File.createTempFile("anchor_scan_", ".pdf", context.cacheDir)
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        try {
+            tempFile.writeBytes(bytes)
+            pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            val totalPages = renderer.pageCount
+            if (totalPages <= 0) {
+                return@withContext Result.failure(IllegalArgumentException("File PDF không có trang nào."))
+            }
+
+            val pagesToProcess = minOf(totalPages, MAX_OCR_PDF_PAGES)
+            val batchId = "pdfocr_${UUID.randomUUID().toString().take(8)}"
+            val mergedDrafts = mutableListOf<PendingCardDraft>()
+            val rawParts = mutableListOf<String>()
+            val pageErrors = mutableListOf<String>()
+            var lastError: Throwable? = null
+
+            for (pageIndex in 0 until pagesToProcess) {
+                var pageBitmap: Bitmap? = null
+                try {
+                    pageBitmap = renderer.openPage(pageIndex).use { page ->
+                        val scale = PDF_RENDER_TARGET_WIDTH.toFloat() / page.width.coerceAtLeast(1)
+                        val width = (page.width * scale).toInt().coerceIn(600, 2000)
+                        val height = (page.height * scale).toInt().coerceIn(600, 2800)
+                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        Canvas(bmp).drawColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+
+                    val savedPath = ocrExtractor.saveCropImageToInternal(context, pageBitmap)
+                    val pageLabel = "$fileName • trang ${pageIndex + 1}"
+                    val ocrResult = ocrExtractor.extractAtomicCardsFromBitmap(
+                        bitmap = pageBitmap,
+                        savedImagePath = savedPath,
+                        sourceFileName = fileName
+                    )
+
+                    ocrResult.onSuccess { pageBatch ->
+                        if (pageBatch.rawContent.isNotBlank()) {
+                            rawParts += "--- Trang ${pageIndex + 1} ---\n${pageBatch.rawContent}"
+                        }
+                        pageBatch.drafts.forEach { draft ->
+                            val newIdx = mergedDrafts.size
+                            mergedDrafts += draft.copy(
+                                draftId = "${batchId}_$newIdx",
+                                sourceType = SourceType.FILE_IMPORT,
+                                sourceFileName = fileName,
+                                sourceRef = "$pageLabel • thẻ #${newIdx + 1}",
+                                sourceCropImageUri = savedPath
+                            )
+                        }
+                    }.onFailure { err ->
+                        lastError = err
+                        pageErrors += "Trang ${pageIndex + 1}: ${err.localizedMessage ?: "lỗi OCR"}"
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    pageErrors += "Trang ${pageIndex + 1}: ${e.localizedMessage ?: "không đọc được"}"
+                } finally {
+                    pageBitmap?.recycle()
+                }
+            }
+
+            if (mergedDrafts.isEmpty()) {
+                val rootCause = lastError?.localizedMessage
+                    ?: "Không tách được nội dung từ các trang PDF scan."
+                return@withContext Result.failure(Exception(rootCause))
+            }
+
+            val auditCount = mergedDrafts.count { it.hasMathAuditWarning }
+            val warning = buildList {
+                if (totalPages > MAX_OCR_PDF_PAGES) {
+                    add("Đã OCR $pagesToProcess/$totalPages trang đầu (giới hạn an toàn)")
+                }
+                if (auditCount > 0) {
+                    add("$auditCount thẻ có cảnh báo toán học cần duyệt")
+                }
+                if (pageErrors.isNotEmpty()) {
+                    add("Lỗi ở ${pageErrors.size} trang (${pageErrors.first()})")
+                }
+            }.joinToString(" • ").ifBlank { null }
+
+            Result.success(
+                ReviewBatch(
+                    batchId = batchId,
+                    sourceType = SourceType.FILE_IMPORT,
+                    sourceFileName = fileName,
+                    rawContent = rawParts.joinToString("\n\n").take(40_000),
+                    drafts = mergedDrafts,
+                    warningMessage = warning,
+                    needsOcrFallback = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "PdfRenderer OCR fallback failed for '$fileName'", e)
+            Result.failure(
+                Exception("Không thể mở PDF scan để OCR: ${e.localizedMessage ?: e.javaClass.simpleName}")
+            )
+        } finally {
+            runCatching { renderer?.close() }
+            runCatching { pfd?.close() }
+            runCatching { tempFile.delete() }
         }
     }
 
@@ -296,7 +462,11 @@ object DocumentExtractor {
         return output.toString()
     }
 
-    private fun makeUnreadableBatch(fileName: String, notice: String): ReviewBatch {
+    private fun makeUnreadableBatch(
+        fileName: String,
+        notice: String,
+        needsOcrFallback: Boolean = false
+    ): ReviewBatch {
         val batchId = "unr_${UUID.randomUUID().toString().take(8)}"
         val draft = PendingCardDraft(
             draftId = "${batchId}_0",
@@ -310,7 +480,7 @@ object DocumentExtractor {
             verbatimBack = "",
             sourceType = SourceType.FILE_IMPORT,
             sourceFileName = fileName,
-            sourceRef = "$fileName • cần chụp OCR",
+            sourceRef = "$fileName • cần OCR",
             groundingStatus = GroundingStatus.NEEDS_SOURCE_REVIEW,
             missingDataNote = notice
         )
@@ -320,7 +490,8 @@ object DocumentExtractor {
             sourceFileName = fileName,
             rawContent = notice,
             drafts = listOf(draft),
-            warningMessage = notice
+            warningMessage = notice,
+            needsOcrFallback = needsOcrFallback
         )
     }
 
