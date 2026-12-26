@@ -1,0 +1,48 @@
+{
+  "_comment": "FILE MẪU — KHÔNG chứa key thật. Tải file thật từ Firebase Console (Project Settings > General > Your apps) và lưu tại app/google-services.json. KHÔNG commit file app/google-services.json lên GitHub/repo public.",
+  "project_info": {
+    "project_number": "YOUR_PROJECT_NUMBER",
+    "project_id": "YOUR_FIREBASE_PROJECT_ID",
+    "storage_bucket": "YOUR_FIREBASE_PROJECT_ID.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:YOUR_PROJECT_NUMBER:android:YOUR_APP_ID_HEX",
+        "android_client_info": {
+          "package_name": "com.aistudio.anchormath.vsatkx"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "YOUR_PROJECT_NUMBER-YOUR_ANDROID_CLIENT.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.anchormath.vsatkx",
+            "certificate_hash": "YOUR_SHA1_HEX_LOWERCASE_NO_COLONS"
+          }
+        },
+        {
+          "client_id": "YOUR_PROJECT_NUMBER-YOUR_WEB_CLIENT.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "YOUR_FIREBASE_API_KEY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "YOUR_PROJECT_NUMBER-YOUR_WEB_CLIENT.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

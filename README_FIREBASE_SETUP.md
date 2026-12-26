@@ -1,8 +1,11 @@
 # Hướng dẫn cấu hình Firebase AI Logic cho AnchorStudy
 
+> **Cảnh báo bảo mật (Repo Public):**  
+> File `app/google-services.json` chứa thông tin project Firebase, **KHÔNG được commit lên repo public**. File này đã được thêm vào `.gitignore` (`/app/google-services.json`). Mỗi người tự tạo Firebase project riêng hoặc xin file từ chủ dự án qua kênh riêng tư (không qua git).
+
 > **Lưu ý về trạng thái trong Google AI Studio:**  
-> Trong môi trường AI Studio hiện tại, file `app/google-services.json` (project `gen-lang-client-0092863433`, `package_name`: `com.aistudio.anchormath.vsatkx`) và `app/src/main/res/values/firebase_applet_config.xml` (`recaptcha_site_key`) **đã được cấp sẵn**.  
-> Hướng dẫn dưới đây dành cho trường hợp bạn **xuất mã nguồn (export/clone) sang Android Studio cá nhân** hoặc muốn **tự nối sang Firebase project riêng của bạn**.
+> Trong môi trường AI Studio hiện tại, file `app/google-services.json` (cho `package_name`: `com.aistudio.anchormath.vsatkx`) và `app/src/main/res/values/firebase_applet_config.xml` (`recaptcha_site_key`) được cấp sẵn ngoài git.  
+> Bạn có thể tham khảo cấu trúc mẫu (không chứa key thật) tại `app/google-services.json.example`. Hướng dẫn dưới đây dành cho trường hợp bạn **xuất mã nguồn (export/clone) sang Android Studio cá nhân** hoặc muốn **tự nối sang Firebase project riêng của bạn**.
 
 Trong `app/build.gradle.kts`, chiến lược kiểm tra đã được chuyển sang:
 
@@ -39,7 +42,7 @@ Nếu thiếu file `app/google-services.json`, quá trình build sẽ báo lỗi
    ```
    app/google-services.json
    ```
-   *(Lưu ý: không đặt ở thư mục gốc, không đổi tên file.)*
+   *(Lưu ý: không đặt ở thư mục gốc, không đổi tên file, không commit file này lên git. Xem cấu trúc mẫu tại `app/google-services.json.example`.)*
 
 ### Bước 4: Bật Firebase AI Logic (Gemini API)
 1. Ở menu bên trái Firebase Console, vào **Build > AI Logic**.
